@@ -40,6 +40,12 @@ func notifyDisplayName() string {
 // notifyIconImage 自定义通知左侧图标（nil 时使用默认图标）
 var notifyIconImage walk.Image
 
+// iphoneIconFile 自绘 iPhone 图标的文件名，与 exe 同目录
+const iphoneIconFile = "iphone.png"
+
+// iphoneIconImage iPhone 图标（托盘气泡降级通知使用，nil 时使用默认图标）
+var iphoneIconImage walk.Image
+
 func init() {
 	execFullPath = os.Args[0]
 	execPath = filepath.Dir(execFullPath)
@@ -107,6 +113,7 @@ func main() {
 	// 确保程序目录存在通知左侧图标，并让 config 指向它（toast 显示对应图标）
 	ensureNotificationIcon()
 	notifyIconImage = loadNotifyIcon()
+	iphoneIconImage = loadIconImage(filepath.Join(execPath, iphoneIconFile))
 
 	autoRunAction, err := action.NewAutoRunAction()
 	if err != nil {
@@ -134,15 +141,20 @@ func main() {
 	app.Run()
 }
 
-// ensureNotificationIcon 确保程序目录存在通知左侧图标（icon.png），
-// 并让 config.Notify.Icon 指向它，使 toast 通知左侧显示对应图标。
+// ensureNotificationIcon 确保程序目录存在通知左侧图标：
+//   - icon.png：默认图标，供 /message 通知使用
+//   - iphone.png：自绘 iPhone 图标，供手机端剪切板读写（/ 路由）通知使用
 func ensureNotificationIcon() {
 	iconPath := filepath.Join(execPath, "icon.png")
 	if !utils.IsExistFile(iconPath) {
 		if err := utils.WriteNotificationIcon(iconPath); err != nil {
 			log.WithError(err).Warn("failed to generate notification icon")
-			return
 		}
+	}
+	iphonePath := filepath.Join(execPath, iphoneIconFile)
+	// iPhone 图标完全由程序绘制，每次启动都重新生成，保证图标样式随版本更新
+	if err := utils.WriteIPhoneIcon(iphonePath); err != nil {
+		log.WithError(err).Warn("failed to generate iphone notification icon")
 	}
 	if config.Notify.Icon == "" {
 		config.Notify.Icon = "icon.png"
@@ -159,7 +171,11 @@ func loadNotifyIcon() walk.Image {
 	if !filepath.IsAbs(iconPath) {
 		iconPath = filepath.Join(execPath, iconPath)
 	}
+	return loadIconImage(iconPath)
+}
 
+// loadIconImage 从指定路径加载图标/图片，失败时返回 nil（通知使用默认图标）
+func loadIconImage(iconPath string) walk.Image {
 	var img walk.Image
 	var err error
 	switch strings.ToLower(filepath.Ext(iconPath)) {

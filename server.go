@@ -447,12 +447,22 @@ func messageHandler(c *gin.Context) {
 	c.Status(http.StatusOK)
 }
 
-// sendMessageNotification 显示 /message 的通知，不显示"消息自 X"标题
+// notifyIconKind 通知左侧图标的种类
+type notifyIconKind int
+
+const (
+	// notifyIconDefault 默认图标（config.notify.icon，默认 icon.png），用于 /message 通知
+	notifyIconDefault notifyIconKind = iota
+	// notifyIconIPhone 自绘 iPhone 图标（iphone.png），用于手机端剪切板读写（/ 路由）通知
+	notifyIconIPhone
+)
+
+// sendMessageNotification 显示 /message 的通知，不显示"消息自 X"标题，使用默认图标
 func sendMessageNotification(logger *logrus.Logger, notify string) {
 	if notify == "" {
 		notify = "消息内容为空"
 	}
-	showNotify(logger, "", notify)
+	showNotify(logger, "", notify, notifyIconDefault)
 }
 
 func notFoundHandler(c *gin.Context) {
@@ -478,31 +488,39 @@ func sendNotification(logger *logrus.Logger, action, client, notify string) {
 		notify = action + "内容为空"
 	}
 	title := fmt.Sprintf("%s自 %s", action, client)
-	showNotify(logger, title, notify)
+	showNotify(logger, title, notify, notifyIconIPhone)
 }
 
 // showNotify 统一发送通知：优先使用 Windows Toast（进入通知中心且持久），
-// Toast 失败时回退到传统托盘气泡。
-func showNotify(logger *logrus.Logger, title, notify string) {
-	if err := pushToast(title, notify); err != nil {
+// Toast 失败时回退到传统托盘气泡。kind 决定通知左侧使用的图标。
+func showNotify(logger *logrus.Logger, title, notify string, kind notifyIconKind) {
+	if err := pushToast(title, notify, kind); err != nil {
 		logger.WithError(err).WithField("notify", notify).Warn("failed to send toast notification, fallback to balloon")
-		sendBalloonNotify(logger, title, notify)
+		sendBalloonNotify(logger, title, notify, kind)
 	}
 }
 
-// pushToast 通过 Windows Toast API 发送通知，支持自定义左侧图标（config.notify.icon，建议 PNG），
+// pushToast 通过 Windows Toast API 发送通知，支持自定义左侧图标，
 // 并在通知下方显示"标记已读"按钮（protocol 类型、空参数：点击无副作用，激活后通知自动从通知中心消失）
-func pushToast(title, message string) error {
+func pushToast(title, message string, kind notifyIconKind) error {
 	n := toast.Notification{
 		AppID:   appUserModelID,
 		Title:   title,
 		Message: message,
-		Icon:    notifyIconPath(),
+		Icon:    toastIconPath(kind),
 		Actions: []toast.Action{
 			{Type: "protocol", Label: "标记已读", Arguments: ""},
 		},
 	}
 	return n.Push()
+}
+
+// toastIconPath 按通知来源返回用于 toast XML 的图标绝对路径
+func toastIconPath(kind notifyIconKind) string {
+	if kind == notifyIconIPhone {
+		return filepath.ToSlash(filepath.Join(execPath, iphoneIconFile))
+	}
+	return notifyIconPath()
 }
 
 // notifyIconPath 返回 config.notify.icon 的绝对路径（正斜杠，toast XML 不识别反斜杠转义）；
@@ -518,10 +536,14 @@ func notifyIconPath() string {
 	return filepath.ToSlash(iconPath)
 }
 
-// sendBalloonNotify 传统托盘气泡通知（Toast 的降级方案）
-func sendBalloonNotify(logger *logrus.Logger, title, notify string) {
-	if notifyIconImage != nil {
-		if err := app.ni.ShowCustom(title, notify, notifyIconImage); err != nil {
+// sendBalloonNotify 传统托盘气泡通知（Toast 的降级方案），图标同样按来源区分
+func sendBalloonNotify(logger *logrus.Logger, title, notify string, kind notifyIconKind) {
+	iconImage := notifyIconImage
+	if kind == notifyIconIPhone {
+		iconImage = iphoneIconImage
+	}
+	if iconImage != nil {
+		if err := app.ni.ShowCustom(title, notify, iconImage); err != nil {
 			logger.WithError(err).WithField("notify", notify).Warn("failed to send notification")
 		}
 		return

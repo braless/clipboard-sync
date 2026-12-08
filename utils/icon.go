@@ -37,6 +37,99 @@ func WriteNotificationIcon(path string) error {
 	return png.Encode(f, img)
 }
 
+// WriteIPhoneIcon 在指定路径生成一个自绘的 iPhone 图标（128x128，透明背景），
+// 用于非 /message 来源（即手机端剪切板读写）的通知左侧图标。
+// 风格：消息气泡风——绿色渐变气泡（带尾巴）+ 白色手机，语义为"手机来消息了"。
+// 采用 4 倍超采样绘制后缩小，边缘更平滑。
+func WriteIPhoneIcon(path string) error {
+	const size, ss = 128, 4
+	w := size * ss
+	big := image.NewRGBA(image.Rect(0, 0, w, w))
+	s := func(v int) int { return v * ss }
+
+	white := color.RGBA{0xff, 0xff, 0xff, 0xff}
+	bubbleTop := color.RGBA{0x34, 0xd3, 0x99, 0xff}
+	bubbleBottom := color.RGBA{0x12, 0xa5, 0x6f, 0xff}
+
+	// 气泡主体（绿色竖向渐变圆角矩形）
+	fillRoundedRectGradient(big, s(8), s(24), s(120), s(96), s(30), bubbleTop, bubbleBottom)
+	// 气泡尾巴（左下角三角）
+	fillTriangle(big, [3]image.Point{{s(38), s(94)}, {s(38), s(118)}, {s(66), s(94)}}, bubbleBottom)
+
+	// 白色手机：机身 + 绿色屏幕 + 刘海 + 底部指示条
+	fillRoundedRect(big, s(50), s(36), s(78), s(84), s(8), white)
+	fillRoundedRect(big, s(55), s(44), s(73), s(74), s(4), bubbleBottom)
+	fillRoundedRect(big, s(58), s(40), s(70), s(43), s(2), bubbleBottom)
+	fillRoundedRect(big, s(60), s(77), s(68), s(80), s(2), white)
+
+	// 4x4 盒式降采样（按 alpha 加权，避免边缘出现暗边）
+	out := image.NewRGBA(image.Rect(0, 0, size, size))
+	n := uint32(ss * ss)
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			var rs, gs, bs, as uint32
+			for dy := 0; dy < ss; dy++ {
+				for dx := 0; dx < ss; dx++ {
+					c := color.NRGBAModel.Convert(big.At(x*ss+dx, y*ss+dy)).(color.NRGBA)
+					a := uint32(c.A)
+					rs += uint32(c.R) * a
+					gs += uint32(c.G) * a
+					bs += uint32(c.B) * a
+					as += a
+				}
+			}
+			px := color.NRGBA{A: uint8(as / n)}
+			if as > 0 {
+				px.R = uint8(rs / as)
+				px.G = uint8(gs / as)
+				px.B = uint8(bs / as)
+			}
+			out.Set(x, y, px)
+		}
+	}
+
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return png.Encode(f, out)
+}
+
+// fillRoundedRectGradient 用从 top 到 bottom 的竖向渐变填充圆角矩形
+func fillRoundedRectGradient(dst *image.RGBA, x0, y0, x1, y1, r int, top, bottom color.RGBA) {
+	for y := y0; y < y1; y++ {
+		t := float64(y-y0) / float64(y1-y0)
+		c := color.RGBA{
+			R: uint8(float64(top.R) + (float64(bottom.R)-float64(top.R))*t),
+			G: uint8(float64(top.G) + (float64(bottom.G)-float64(top.G))*t),
+			B: uint8(float64(top.B) + (float64(bottom.B)-float64(top.B))*t),
+			A: 0xff,
+		}
+		for x := x0; x < x1; x++ {
+			if inRoundedRect(x, y, x0, y0, x1, y1, r) {
+				dst.Set(x, y, c)
+			}
+		}
+	}
+}
+
+// strokeRoundedRect 沿圆角矩形边线描出宽度为 t 的环
+func strokeRoundedRect(dst *image.RGBA, x0, y0, x1, y1, r, t int, c color.RGBA) {
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			if !inRoundedRect(x, y, x0, y0, x1, y1, r) {
+				continue
+			}
+			inner := x >= x0+t && x < x1-t && y >= y0+t && y < y1-t &&
+				inRoundedRect(x, y, x0+t, y0+t, x1-t, y1-t, r-t)
+			if !inner {
+				dst.Set(x, y, c)
+			}
+		}
+	}
+}
+
 // fillRoundedRect 用 c 填充左上角 (x0,y0) 到右下角 (x1,y1)、圆角半径 r 的矩形
 func fillRoundedRect(img *image.RGBA, x0, y0, x1, y1, r int, c color.RGBA) {
 	for y := y0; y < y1; y++ {
