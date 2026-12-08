@@ -13,12 +13,12 @@ var sysProcAttrHideWindow = &syscall.SysProcAttr{HideWindow: true}
 // shortcutScript 通过 PowerShell 创建开始菜单快捷方式，并写入
 // System.AppUserModel.ID 属性（AppUserModelID）。在独立进程运行，
 // 避免与主进程内 walk 已初始化的 COM 冲突。
-const shortcutScript = `param($linkPath, $targetExe, $appId)
+const shortcutScript = `param($linkPath, $targetExe, $appId, $iconLocation)
 $ErrorActionPreference = "Stop"
 $ws = New-Object -ComObject WScript.Shell
 $sc = $ws.CreateShortcut($linkPath)
 $sc.TargetPath = $targetExe
-$sc.IconLocation = "$targetExe,0"
+$sc.IconLocation = "$iconLocation,0"
 $sc.WorkingDirectory = (Split-Path $targetExe)
 $sc.Save()
 Add-Type -TypeDefinition @"
@@ -75,6 +75,17 @@ func CreateStartMenuShortcut(linkName, appID string) error {
 	startMenu := filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Start Menu\Programs`)
 	linkPath := filepath.Join(startMenu, linkName)
 
+	// 已存在则不再重建：用户可能已自定义快捷方式图标，重建会覆盖掉
+	if _, statErr := os.Stat(linkPath); statErr == nil {
+		return nil
+	}
+
+	// 快捷方式图标优先用 exe 同目录的 app.ico（可被用户替换），否则用 exe 内嵌图标
+	iconLocation := exeAbs
+	if p := filepath.Join(filepath.Dir(exeAbs), "app.ico"); IsExistFile(p) {
+		iconLocation = p
+	}
+
 	// 将脚本写入临时文件后通过 powershell 执行
 	f, err := os.CreateTemp("", "co_shortcut_*.ps1")
 	if err != nil {
@@ -93,7 +104,8 @@ func CreateStartMenuShortcut(linkName, appID string) error {
 		"-File", scriptPath,
 		"-linkPath", linkPath,
 		"-targetExe", exeAbs,
-		"-appId", appID)
+		"-appId", appID,
+		"-iconLocation", iconLocation)
 	cmd.SysProcAttr = sysProcAttrHideWindow
 	out, err := cmd.CombinedOutput()
 	if err != nil {

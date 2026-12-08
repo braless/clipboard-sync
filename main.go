@@ -85,7 +85,7 @@ func main() {
 		log.WithError(err).Fatal("failed to create temp directory")
 	}
 
-	icon, err := walk.NewIconFromResourceId(2)
+	icon, err := loadTrayIcon()
 	if err != nil {
 		log.WithError(err).Fatal("failed to get icon")
 	}
@@ -141,9 +141,24 @@ func main() {
 	app.Run()
 }
 
+// loadTrayIcon 托盘图标优先使用 exe 同目录的 app.ico（用户可自行替换），
+// 文件不存在或加载失败时回退 exe 内嵌图标。
+func loadTrayIcon() (walk.Image, error) {
+	if p := filepath.Join(execPath, "app.ico"); utils.IsExistFile(p) {
+		if img, err := walk.NewIconFromFile(p); err == nil {
+			return img, nil
+		} else {
+			log.WithError(err).WithField("path", p).Warn("failed to load app.ico, fallback to embedded icon")
+		}
+	}
+	return walk.NewIconFromResourceId(2)
+}
+
 // ensureNotificationIcon 确保程序目录存在通知左侧图标：
 //   - icon.png：默认图标，供 /message 通知使用
-//   - iphone.png：自绘 iPhone 图标，供手机端剪切板读写（/ 路由）通知使用
+//   - iphone.png：手机端剪切板读写（/ 路由）通知使用的图标
+//
+// 两个图标都只在不存在时写出，已存在则保留用户自己的替换结果。
 func ensureNotificationIcon() {
 	iconPath := filepath.Join(execPath, "icon.png")
 	if !utils.IsExistFile(iconPath) {
@@ -152,9 +167,11 @@ func ensureNotificationIcon() {
 		}
 	}
 	iphonePath := filepath.Join(execPath, iphoneIconFile)
-	// iPhone 图标完全由程序绘制，每次启动都重新生成，保证图标样式随版本更新
-	if err := utils.WriteIPhoneIcon(iphonePath); err != nil {
-		log.WithError(err).Warn("failed to generate iphone notification icon")
+	// 内置 iPhone 图标只在文件缺失时写出，用户可自行替换 iphone.png 自定义图标
+	if !utils.IsExistFile(iphonePath) {
+		if err := os.WriteFile(iphonePath, iphoneIconPNG, 0644); err != nil {
+			log.WithError(err).Warn("failed to write iphone notification icon")
+		}
 	}
 	if config.Notify.Icon == "" {
 		config.Notify.Icon = "icon.png"

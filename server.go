@@ -20,7 +20,6 @@ import (
 
 	"github.com/YanxinTang/clipboard-online/utils"
 	"github.com/gin-gonic/gin"
-	"github.com/go-toast/toast"
 	"github.com/lxn/walk"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/image/bmp"
@@ -347,9 +346,23 @@ func setFileHandler(c *gin.Context) {
 		notify = "[文件] 已复制到剪贴板"
 	}
 
-	defer sendPasteNotification(log, c.GetString("clientName"), notify)
-	log.WithField("paths", paths).Info("set clipboard file")
+	// 收到的如果是图片，通知里带上第一张图的预览
+	previewImage := firstImagePath(paths)
+
+	defer sendPasteNotificationWithImage(log, c.GetString("clientName"), notify, previewImage)
+	log.WithField("paths", paths).WithField("preview", previewImage).Info("set clipboard file")
 	c.Status(http.StatusOK)
+}
+
+// firstImagePath 返回给定的文件列表中第一个图片文件的路径，没有则返回空字符串
+func firstImagePath(paths []string) string {
+	for _, p := range paths {
+		switch strings.ToLower(filepath.Ext(p)) {
+		case ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico", ".tif", ".tiff", ".heic":
+			return p
+		}
+	}
+	return ""
 }
 
 // MessageBody 是 /message 接口的请求体
@@ -462,7 +475,7 @@ func sendMessageNotification(logger *logrus.Logger, notify string) {
 	if notify == "" {
 		notify = "消息内容为空"
 	}
-	showNotify(logger, "", notify, notifyIconDefault)
+	showNotify(logger, "", notify, notifyIconDefault, "")
 }
 
 func notFoundHandler(c *gin.Context) {
@@ -472,47 +485,92 @@ func notFoundHandler(c *gin.Context) {
 }
 
 func sendCopyNotification(logger *logrus.Logger, client, notify string) {
+	sendCopyNotificationWithImage(logger, client, notify, "")
+}
+
+func sendCopyNotificationWithImage(logger *logrus.Logger, client, notify, imagePath string) {
 	if app.config.Notify.Copy {
-		sendNotification(logger, "复制", client, notify)
+		sendNotification(logger, "复制", client, notify, imagePath)
 	}
 }
 
 func sendPasteNotification(logger *logrus.Logger, client, notify string) {
+	sendPasteNotificationWithImage(logger, client, notify, "")
+}
+
+func sendPasteNotificationWithImage(logger *logrus.Logger, client, notify, imagePath string) {
 	if app.config.Notify.Paste {
-		sendNotification(logger, "粘贴", client, notify)
+		sendNotification(logger, "粘贴", client, notify, imagePath)
 	}
 }
 
-func sendNotification(logger *logrus.Logger, action, client, notify string) {
+func sendNotification(logger *logrus.Logger, action, client, notify, imagePath string) {
 	if notify == "" {
 		notify = action + "内容为空"
 	}
 	title := fmt.Sprintf("%s自 %s", action, client)
-	showNotify(logger, title, notify, notifyIconIPhone)
+	showNotify(logger, title, notify, notifyIconIPhone, imagePath)
 }
 
 // showNotify 统一发送通知：优先使用 Windows Toast（进入通知中心且持久），
-// Toast 失败时回退到传统托盘气泡。kind 决定通知左侧使用的图标。
-func showNotify(logger *logrus.Logger, title, notify string, kind notifyIconKind) {
-	if err := pushToast(title, notify, kind); err != nil {
+// Toast 失败时回退到传统托盘气泡。kind 决定通知左侧使用的图标，
+// imagePath 非空时在通知正文下方展示图片预览（hero 图）。
+func showNotify(logger *logrus.Logger, title, notify string, kind notifyIconKind, imagePath string) {
+	if err := pushToast(title, notify, kind, imagePath); err != nil {
 		logger.WithError(err).WithField("notify", notify).Warn("failed to send toast notification, fallback to balloon")
 		sendBalloonNotify(logger, title, notify, kind)
 	}
 }
 
-// pushToast 通过 Windows Toast API 发送通知，支持自定义左侧图标，
-// 并在通知下方显示"标记已读"按钮（protocol 类型、空参数：点击无副作用，激活后通知自动从通知中心消失）
-func pushToast(title, message string, kind notifyIconKind) error {
-	n := toast.Notification{
-		AppID:   appUserModelID,
-		Title:   title,
-		Message: message,
-		Icon:    toastIconPath(kind),
-		Actions: []toast.Action{
-			{Type: "protocol", Label: "标记已读", Arguments: ""},
-		},
+// pushToast 组装 ToastGeneric XML 并推送：
+// 左侧图标按来源区分，正文下方可带 hero 图片预览，
+// 同时保留"标记已读"按钮（protocol 类型、空参数：点击无副作用，激活后通知从通知中心消失）
+func pushToast(title, message string, kind notifyIconKind, imagePath string) error {
+	return utils.PushToastXML(appUserModelID, buildToastXML(title, message, toastIconPath(kind), imagePath))
+}
+
+// buildToastXML 生成一条 ToastGeneric 通知的 XML
+func buildToastXML(title, message, iconPath, imagePath string) string {
+	var b strings.Builder
+	b.WriteString(`<toast activationType="protocol" launch="" duration="short"><visual><binding template="ToastGeneric">`)
+	if iconPath != "" {
+		fmt.Fprintf(&b, `<image placement="appLogoOverride" src="%s" />`, escapeXMLAttr(filepath.ToSlash(iconPath)))
 	}
-	return n.Push()
+	if title != "" {
+		fmt.Fprintf(&b, `<text>%s</text>`, cdata(title))
+	}
+	if message != "" {
+		fmt.Fprintf(&b, `<text>%s</text>`, cdata(message))
+	}
+	if imagePath != "" {
+		fmt.Fprintf(&b, `<image placement="hero" src="%s" />`, escapeXMLAttr(toastFileURI(imagePath)))
+	}
+	b.WriteString(`</binding></visual><audio src="ms-winsoundevent:Notification.Default" loop="false" />`)
+	b.WriteString(`<actions><action activationType="protocol" content="标记已读" arguments="" /></actions></toast>`)
+	return b.String()
+}
+
+// cdata 把文本包进 CDATA 段，避免 & < > 等字符破坏 XML
+func cdata(s string) string {
+	return "<![CDATA[" + strings.ReplaceAll(s, "]]>", "]]]]><![CDATA[>") + "]]>"
+}
+
+// escapeXMLAttr 转义 XML 属性值中的特殊字符
+func escapeXMLAttr(s string) string {
+	r := strings.NewReplacer("&", "&amp;", `<`, "&lt;", `>`, "&gt;", `"`, "&quot;", "'", "&apos;")
+	return r.Replace(s)
+}
+
+// toastFileURI 把本地文件路径转成 toast 可用的 file:/// URI
+func toastFileURI(path string) string {
+	p := filepath.ToSlash(path)
+	if strings.HasPrefix(p, "file://") {
+		return p
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return "file://" + p
 }
 
 // toastIconPath 按通知来源返回用于 toast XML 的图标绝对路径
